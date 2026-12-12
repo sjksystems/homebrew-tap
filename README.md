@@ -1,6 +1,6 @@
 # SJK Systems Homebrew Tap
 
-Official Homebrew Cask tap for macOS (Apple Silicon) desktop apps by SJK Systems, Inc.
+Official Homebrew Cask tap for macOS (Apple silicon) desktop apps by SJK Systems, Inc.
 
 ## Install ClevAgent
 
