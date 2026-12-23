@@ -1,0 +1,46 @@
+name: Check Live Download Drift
+
+on:
+  schedule:
+    - cron: "30 15 * * *"
+  workflow_dispatch:
+
+jobs:
+  check-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare Cask version against official Mac download redirect
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, urllib.request
+
+          cask = pathlib.Path("Casks/clevagent.rb").read_text(encoding="utf-8")
+          m_cask = re.search(r'^\s*version\s+"([^"]+)"', cask, re.M)
+          assert m_cask, "Could not read version from Casks/clevagent.rb"
+          cask_ver = m_cask.group(1)
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect)
+          try:
+              opener.open(urllib.request.Request("https://clevagent.io/download/mac", method="HEAD"), timeout=20)
+              raise SystemExit("Expected HTTP 302 redirect from https://clevagent.io/download/mac")
+          except urllib.error.HTTPError as exc:
+              if exc.code not in (301, 302, 303, 307, 308):
+                  raise SystemExit(f"Unexpected HTTP status {exc.code} from download redirect")
+              loc = exc.headers.get("Location", "")
+
+          m_live = re.search(r"ClevAgent-([0-9]+(?:\.[0-9]+)+)-arm64\.dmg", loc)
+          assert m_live, f"Could not parse live version from redirect Location: {loc}"
+          live_ver = m_live.group(1)
+          print(f"Cask version: {cask_ver}")
+          print(f"Live download: {live_ver} ({loc})")
+
+          if cask_ver != live_ver:
+              print(f"::error::Homebrew Cask ({cask_ver}) is behind official download ({live_ver}).")
+              raise SystemExit(1)
+          print("OK: Homebrew Cask matches official download.")
+          PY

@@ -1,0 +1,103 @@
+name: Cask CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify-cask:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Register and trust local tap
+        run: |
+          TAP_DIR="$(brew --repository)/Library/Taps/sjksystems/homebrew-tap"
+          mkdir -p "$(dirname "$TAP_DIR")"
+          rm -rf "$TAP_DIR"
+          ln -s "$GITHUB_WORKSPACE" "$TAP_DIR"
+          brew trust sjksystems/tap
+
+      - name: Run brew style and strict cask audit
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew style sjksystems/tap
+          brew audit --cask --strict sjksystems/tap/clevagent
+
+      - name: Verify livecheck resolution
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          OUT="$(brew livecheck --cask sjksystems/tap/clevagent)"
+          echo "$OUT"
+          echo "$OUT" | grep -E "clevagent: [0-9]+\.[0-9]+\.[0-9]+ ==> [0-9]+\.[0-9]+\.[0-9]+"
+
+      - name: Verify download URL, SHA-256, code signature, and notarization
+        run: |
+          VERSION="$(sed -nE 's/^[[:space:]]*version "([^"]+)"/\1/p' Casks/clevagent.rb | head -n 1)"
+          EXPECTED_SHA="$(sed -nE 's/^[[:space:]]*sha256 "([^"]+)"/\1/p' Casks/clevagent.rb | head -n 1)"
+          URL="https://clevagent.io/downloads/ClevAgent-${VERSION}-arm64.dmg"
+          echo "Checking version=${VERSION} url=${URL}"
+
+          HTTP_CODE="$(curl -sI -o /dev/null -w '%{http_code}' "$URL")"
+          echo "HTTP status: ${HTTP_CODE}"
+          test "$HTTP_CODE" = "200"
+
+          DMG="/tmp/ClevAgent-${VERSION}-arm64.dmg"
+          curl -fSL -o "$DMG" "$URL"
+          ACTUAL_SHA="$(shasum -a 256 "$DMG" | awk '{print $1}')"
+          echo "Expected SHA-256: ${EXPECTED_SHA}"
+          echo "Actual   SHA-256: ${ACTUAL_SHA}"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+
+          xcrun stapler validate "$DMG"
+          codesign -dv --verbose=2 "$DMG" 2>&1 | grep -F "TeamIdentifier=W8A38S48V4"
+
+          MNT="/tmp/mnt-clevagent-ci"
+          mkdir -p "$MNT"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null
+          trap 'hdiutil detach "$MNT" >/dev/null 2>&1 || true; rm -f "$DMG"' EXIT
+
+          codesign --verify --deep --strict "$MNT/ClevAgent.app"
+          spctl -a -vvv "$MNT/ClevAgent.app"
+          xcrun stapler validate "$MNT/ClevAgent.app"
+
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MNT/ClevAgent.app/Contents/Info.plist")"
+          PLIST_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$MNT/ClevAgent.app/Contents/Info.plist")"
+          echo "Mounted app bundle: id=${PLIST_ID} version=${PLIST_VER}"
+          test "$PLIST_VER" = "$VERSION"
+          test "$PLIST_ID" = "io.clevagent.app"
+
+      - name: Test clean-VM Homebrew upgrade when version changed from origin/main
+        if: github.event_name == 'pull_request'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          HEAD_VER="$(sed -nE 's/^[[:space:]]*version "([^"]+)"/\1/p' Casks/clevagent.rb | head -n 1)"
+          BASE_VER="$(git show origin/main:Casks/clevagent.rb | sed -nE 's/^[[:space:]]*version "([^"]+)"/\1/p' | head -n 1)"
+          echo "Base version on origin/main: ${BASE_VER}; PR version: ${HEAD_VER}"
+          if [ "$HEAD_VER" = "$BASE_VER" ]; then
+            echo "Version unchanged from origin/main; skipping upgrade test."
+            exit 0
+          fi
+
+          TAP_DIR="$(brew --repository)/Library/Taps/sjksystems/homebrew-tap"
+          cp Casks/clevagent.rb /tmp/pr-clevagent.rb
+          git show origin/main:Casks/clevagent.rb > "$TAP_DIR/Casks/clevagent.rb"
+          brew install --cask sjksystems/tap/clevagent
+          OLD_INSTALLED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/ClevAgent.app/Contents/Info.plist)"
+          echo "Installed base version: ${OLD_INSTALLED}"
+          test "$OLD_INSTALLED" = "$BASE_VER"
+
+          cp /tmp/pr-clevagent.rb "$TAP_DIR/Casks/clevagent.rb"
+          brew upgrade --cask --greedy sjksystems/tap/clevagent
+          NEW_INSTALLED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/ClevAgent.app/Contents/Info.plist)"
+          echo "Upgraded PR version: ${NEW_INSTALLED}"
+          test "$NEW_INSTALLED" = "$HEAD_VER"
+
+          brew uninstall --cask sjksystems/tap/clevagent
