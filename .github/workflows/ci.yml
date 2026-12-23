@@ -9,6 +9,9 @@ on:
 jobs:
   verify-cask:
     runs-on: macos-15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_COLOR: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,19 +26,37 @@ jobs:
           brew trust sjksystems/tap
 
       - name: Run brew style and strict cask audit
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           brew style sjksystems/tap
           brew audit --cask --strict sjksystems/tap/clevagent
 
       - name: Verify livecheck resolution
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          OUT="$(brew livecheck --cask sjksystems/tap/clevagent)"
-          echo "$OUT"
-          echo "$OUT" | grep -E "clevagent: [0-9]+\.[0-9]+\.[0-9]+ ==> [0-9]+\.[0-9]+\.[0-9]+"
+          brew livecheck --cask --json --quiet sjksystems/tap/clevagent > /tmp/livecheck.json
+          cat /tmp/livecheck.json
+          python3 - <<'PY'
+          import json, pathlib, re
+
+          data = json.loads(pathlib.Path("/tmp/livecheck.json").read_text(encoding="utf-8"))
+          assert isinstance(data, list) and len(data) == 1, f"Unexpected livecheck payload: {data!r}"
+          entry = data[0]
+          assert entry.get("cask") == "clevagent", f"Unexpected cask name: {entry!r}"
+          assert entry.get("status") != "error", f"Livecheck error: {entry!r}"
+
+          version = entry.get("version") or {}
+          current = str(version.get("current", ""))
+          latest = str(version.get("latest", ""))
+          semver = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+          assert semver.match(current), f"Invalid current version: {current!r}"
+          assert semver.match(latest), f"Invalid latest version: {latest!r}"
+
+          cask_src = pathlib.Path("Casks/clevagent.rb").read_text(encoding="utf-8")
+          m_cask = re.search(r'^\s*version\s+"([^"]+)"', cask_src, re.M)
+          assert m_cask and m_cask.group(1) == current, (
+              f"Cask version mismatch: {m_cask.group(1) if m_cask else None!r} vs {current!r}"
+          )
+          print(f"OK: livecheck resolved clevagent {current} ==> {latest}")
+          PY
 
       - name: Verify download URL, SHA-256, code signature, and notarization
         run: |
