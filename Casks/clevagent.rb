@@ -1,6 +1,6 @@
 cask "clevagent" do
-  version "1.0.15"
-  sha256 "5bd054beae7fd866e1b45b24c8968595af053bcba8e622d288ae8cd231e6e2ac"
+  version "1.0.16"
+  sha256 "06c6dad46346ac31d7f5702347de7643bb28b58f879697dc9fa88ee46d412d31"
 
   url "https://clevagent.io/downloads/ClevAgent-#{version}-arm64.dmg"
   name "ClevAgent"
